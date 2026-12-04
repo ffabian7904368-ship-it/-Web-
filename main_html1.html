@@ -16,13 +16,12 @@
       <div class="notes__toolbar">
         <button class="notes__sort-button" type="button">Сортировка по дате ▾</button>
 
-        <div class="notes__search">
-          <span>Поиск заметок</span>
-          <span></span>
-        </div>
+        <input class="notes__search" id="notes-search" type="search" placeholder="Поиск заметок" aria-label="Поиск заметок">
 
-        <button class="notes__add-button" id="add-button" type="button">+</button>
+        <button class="notes__add-button" id="add-button" type="button" disabled>+</button>
       </div>
+      <p class="notes__empty" id="notes-status" role="status">Загрузка заметок…</p>
+      <p class="notes__empty" id="search-empty" role="status" hidden>Заметки не найдены</p>
       <div class="notes__list" id="navbar"></div>
     </div>
     <div class="editor">
@@ -35,7 +34,7 @@
       </div>
 
       
-      <div class="editor__format-toolbar" id="format-toolbar">
+      <div class="editor__format-toolbar" id="format-toolbar" inert>
         <select class="editor__select" id="heading-select" title="Стиль текста">
           <option value="p">Текст</option>
           <option value="1">Заголовок 1</option>
@@ -75,6 +74,8 @@
       <div class="editor__document" id="editor"></div>
 
       <div class="editor__status">
+        <span id="save-status" role="status" hidden></span>
+        <button id="retry-save" type="button" hidden>Повторить сохранение</button>
         <span>100%</span>
         <span>−</span>
         <span>Масштаб</span>
@@ -89,6 +90,7 @@
       <div class="modal__title">Новая заметка</div>
       <input class="modal__input" id="modal-title" type="text" maxlength="40" placeholder="Заголовок заметки">
       <textarea class="modal__textarea" id="modal-text" placeholder="Краткое описание"></textarea>
+      <p id="modal-error" role="alert" hidden></p>
       <div class="modal__buttons">
         <button class="modal__button" id="cancel-button" type="button">Отмена</button>
         <button class="modal__button modal__button--save" id="save-button" type="button">Сохранить</button>

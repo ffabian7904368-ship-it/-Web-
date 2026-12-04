@@ -1,0 +1,10 @@
+CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    date DATE NOT NULL DEFAULT CURRENT_DATE,
+    title VARCHAR(40) NOT NULL CHECK (btrim(title) <> ''),
+    description TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL DEFAULT ''
+);
+
+ALTER TABLE notes ADD COLUMN IF NOT EXISTS import_key TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS notes_import_key_idx ON notes (import_key);

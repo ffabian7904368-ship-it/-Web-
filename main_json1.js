@@ -8,86 +8,159 @@ import Placeholder from 'https://esm.sh/@tiptap/extension-placeholder@2.27.3';
 const days = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 
 
-const STORAGE_KEY = 'notesApp';
-
-
-let notes = [
-  { id: 1, date: '2018-06-22', title: 'Что-то',     description: 'Что-то там', content: '' },
-  { id: 2, date: '2018-06-18', title: 'Что-то ещё', description: 'Что-то там', content: '' },
-  { id: 3, date: '2018-06-13', title: 'Что-то ещё', description: 'Что-то там', content: '' }
-];
-let activeNoteId = notes[0].id;
-let nextId = 4; 
+let notes = [];
+let activeNoteId = null;
+const unsavedNotes = new Set();
+const savingNotes = new Set();
 
 const navbarElement = document.getElementById('navbar');
+const searchInput = document.getElementById('notes-search');
+const searchEmpty = document.getElementById('search-empty');
+const notesStatus = document.getElementById('notes-status');
 
 
 const addButton = document.getElementById('add-button');
 const modal = document.getElementById('modal');
 const modalTitle = document.getElementById('modal-title');
 const modalText = document.getElementById('modal-text');
+const modalError = document.getElementById('modal-error');
 const saveButton = document.getElementById('save-button');
 const cancelButton = document.getElementById('cancel-button');
 
 const editorElement = document.getElementById('editor');
 const formatToolbar = document.getElementById('format-toolbar');
 const headingSelect = document.getElementById('heading-select');
+const saveStatus = document.getElementById('save-status');
+const retrySave = document.getElementById('retry-save');
 
 let editor = null; 
 
 
 
-function saveData() {
-  const data = {
-    notes: notes,
-    activeNoteId: activeNoteId,
-    nextId: nextId
-  };
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+async function requestNotes(path = '', method = 'GET', data) {
+  const options = { method, cache: 'no-store' };
+  if (data !== undefined) {
+    options.headers = { 'Content-Type': 'application/json' };
+    options.body = JSON.stringify(data);
+  }
+
+  const response = await fetch('/api/notes' + path, options);
+  if (!response.ok) throw new Error(`Ошибка API: ${response.status}`);
+  return response.json();
 }
 
-function loadData() {
-  const saved = localStorage.getItem(STORAGE_KEY);
-  if (saved === null) {
+async function importLocalNotes() {
+  const saved = localStorage.getItem('notesApp');
+  const imported = localStorage.getItem('notesAppImported');
+  if (saved === null && imported === null) return null;
+
+  if (saved !== null && imported !== 'true') {
+    const localNotes = JSON.parse(saved).notes;
+    for (const note of localNotes) {
+      await requestNotes('/import', 'POST', note);
+    }
+  }
+  return { saved, imported };
+}
+
+function removeLocalNotes(snapshot) {
+  if (localStorage.getItem('notesApp') !== snapshot.saved ||
+      localStorage.getItem('notesAppImported') !== snapshot.imported) {
     return;
   }
 
+  localStorage.removeItem('notesApp');
+  localStorage.removeItem('notesAppImported');
+}
+
+function showStatus(element, message) {
+  element.textContent = message;
+  element.hidden = !message;
+}
+
+async function loadNotes() {
+  let localSnapshot = null;
+  let importMessage = '';
   try {
-    const data = JSON.parse(saved);
-    if (Array.isArray(data.notes) && data.notes.length > 0) {
-      notes = data.notes;
-      activeNoteId = data.activeNoteId;
-      nextId = data.nextId;
-    }
+    localSnapshot = await importLocalNotes();
   } catch (error) {
-    console.log('Не удалось прочитать сохранённые данные', error);
+    console.error(error);
+    importMessage = 'Перенос заметок из браузера не завершён. Обновите страницу, чтобы повторить.';
   }
 
-
-  for (let note of notes) {
-    if (note.content === undefined) {
-      note.content = '';
+  try {
+    notes = await requestNotes();
+    if (localSnapshot) {
+      try {
+        removeLocalNotes(localSnapshot);
+      } catch (error) {
+        console.error(error);
+        importMessage = 'Заметки загружены. Старую копию в браузере удалить не удалось.';
+      }
     }
+    if (notes.length > 0) {
+      activeNoteId = notes[0].id;
+    }
+    addButton.disabled = false;
+    showStatus(notesStatus, importMessage || (notes.length === 0 ? 'Заметок пока нет' : ''));
+    renderNavbar();
+    openNoteInEditor();
+  } catch (error) {
+    console.error(error);
+    showStatus(notesStatus, 'Не удалось загрузить заметки. Обновите страницу, чтобы повторить.');
   }
 }
 
-function getActiveNote() {
-  for (let note of notes) {
-    if (note.id === activeNoteId) {
-      return note;
-    }
+function updateSaveStatus() {
+  const saveFailed = unsavedNotes.size > savingNotes.size;
+  retrySave.hidden = !saveFailed;
+  if (saveFailed) {
+    showStatus(saveStatus, 'Не удалось сохранить изменения');
+  } else {
+    showStatus(saveStatus, savingNotes.size > 0 ? 'Сохранение…' : '');
   }
-  return notes[0];
 }
 
+async function saveNoteContent(note) {
+  if (savingNotes.has(note)) return;
+
+  savingNotes.add(note);
+  updateSaveStatus();
+  try {
+    let content;
+    do {
+      content = note.content;
+      await requestNotes(`/${note.id}`, 'PATCH', { content });
+    } while (note.content !== content);
+    unsavedNotes.delete(note);
+  } catch (error) {
+    console.error(error);
+  } finally {
+    savingNotes.delete(note);
+    updateSaveStatus();
+  }
+}
+
+retrySave.addEventListener('click', () => {
+  for (const note of unsavedNotes) saveNoteContent(note);
+});
+
+window.addEventListener('beforeunload', (event) => {
+  if (unsavedNotes.size === 0) return;
+  event.preventDefault();
+  event.returnValue = true;
+});
 
 function openNoteInEditor() {
   if (editor !== null) {
     editor.destroy();
+    editor = null;
   }
   editorElement.innerHTML = '';
 
-  const note = getActiveNote();
+  const note = notes.find((item) => item.id === activeNoteId);
+  formatToolbar.inert = !note;
+  if (!note) return;
 
   editor = new Editor({
     element: editorElement,
@@ -102,9 +175,10 @@ function openNoteInEditor() {
 
     
     onUpdate: ({ editor }) => {
-      const currentNote = getActiveNote();
-      currentNote.content = editor.getHTML();
-      saveData();
+      note.content = editor.getHTML();
+      unsavedNotes.add(note);
+      saveNoteContent(note);
+      if (searchInput.value.trim()) renderNavbar();
     },
 
    
@@ -219,7 +293,7 @@ function getNoteHTML(note) {
 
   const fullDate = document.createElement('div');
   fullDate.classList.add('note__date-full');
-  fullDate.innerHTML = note.date;
+  fullDate.textContent = note.date;
 
   dateElement.appendChild(num);
   dateElement.appendChild(day);
@@ -248,7 +322,6 @@ function getNoteHTML(note) {
       return;
     }
     activeNoteId = note.id;
-    saveData();
     renderNavbar();
     openNoteInEditor();   
   });
@@ -257,61 +330,77 @@ function getNoteHTML(note) {
 }
 
 function renderNavbar() {
+  const query = searchInput.value.trim().toLowerCase();
   navbarElement.innerHTML = '';
 
-  for (let note of notes) {
+  for (const note of notes) {
+    if (query && !matchesSearch(note, query)) continue;
     navbarElement.appendChild(getNoteHTML(note));
   }
+
+  searchEmpty.hidden = !query || navbarElement.childElementCount > 0;
+}
+
+function matchesSearch(note, query) {
+  
+  const template = document.createElement('template');
+  template.innerHTML = note.content;
+  for (const block of template.content.querySelectorAll('p, h1, h2, h3, li, pre, br')) {
+    block.after(' ');
+  }
+
+  const fields = [note.title, note.description, template.content.textContent];
+  return fields.some((text) => text.toLowerCase().includes(query));
 }
 
 
-
-function getTodayDate() {
-  const today = new Date();
-  const year = today.getFullYear();
-  const month = String(today.getMonth() + 1).padStart(2, '0');
-  const dayOfMonth = String(today.getDate()).padStart(2, '0');
-  return year + '-' + month + '-' + dayOfMonth;
-}
 
 function openModal() {
   modalTitle.value = '';
   modalText.value = '';
+  showStatus(modalError, '');
   modal.classList.add('modal--open');
   modalTitle.focus();
 }
 
 function closeModal() {
+  if (saveButton.disabled) return;
   modal.classList.remove('modal--open');
 }
 
-function saveNote() {
-  const titleText = modalTitle.value.trim();
-  const descText = modalText.value.trim();
-
- 
-  if (titleText === '') {
+async function saveNote() {
+  const title = modalTitle.value.trim();
+  const description = modalText.value.trim();
+  if (title === '') {
     modalTitle.focus();
     return;
   }
 
-  const newNote = {
-    id: nextId,
-    date: getTodayDate(),
-    title: titleText,
-    description: descText,
-    content: ''            
-  };
-  nextId++;
+  showStatus(modalError, '');
+  saveButton.disabled = true;
+  let newNote;
+  try {
+    newNote = await requestNotes('', 'POST', { title, description });
+  } catch (error) {
+    console.error(error);
+    showStatus(modalError, 'Не удалось создать заметку. Попробуйте ещё раз.');
+    return;
+  } finally {
+    saveButton.disabled = false;
+  }
 
+  if (notes.length === 0 && notesStatus.textContent === 'Заметок пока нет') {
+    showStatus(notesStatus, '');
+  }
   notes.unshift(newNote);
   activeNoteId = newNote.id;
-  saveData();
+  searchInput.value = '';
   renderNavbar();
   openNoteInEditor();      
   closeModal();
 }
 
+searchInput.addEventListener('input', renderNavbar);
 addButton.addEventListener('click', openModal);
 saveButton.addEventListener('click', saveNote);
 cancelButton.addEventListener('click', closeModal);
@@ -324,6 +413,4 @@ modal.addEventListener('click', (event) => {
 });
 
 
-loadData();
-renderNavbar();
-openNoteInEditor();
+loadNotes();
