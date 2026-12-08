@@ -5,13 +5,12 @@ import TextAlign from 'https://esm.sh/@tiptap/extension-text-align@2.27.3';
 import Highlight from 'https://esm.sh/@tiptap/extension-highlight@2.27.3';
 import Placeholder from 'https://esm.sh/@tiptap/extension-placeholder@2.27.3';
 
-const days = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
-
+const days = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
 
 let notes = [];
-let activeNoteId = null;
-const unsavedNotes = new Set();
-const savingNotes = new Set();
+let activeNote = null;
+let deletingNote = null;
+let editor = null;
 
 const navbarElement = document.getElementById('navbar');
 const searchInput = document.getElementById('notes-search');
@@ -27,15 +26,13 @@ const modalError = document.getElementById('modal-error');
 const saveButton = document.getElementById('save-button');
 const cancelButton = document.getElementById('cancel-button');
 
+
 const editorElement = document.getElementById('editor');
 const formatToolbar = document.getElementById('format-toolbar');
 const headingSelect = document.getElementById('heading-select');
-const saveStatus = document.getElementById('save-status');
-const retrySave = document.getElementById('retry-save');
-
-let editor = null; 
-
-
+const saveTextButton = document.getElementById('save-text');
+const deleteNoteButton = document.getElementById('delete-note');
+const noteActionStatus = document.getElementById('note-action-status');
 
 async function requestNotes(path = '', method = 'GET', data) {
   const options = { method, cache: 'no-store' };
@@ -46,238 +43,32 @@ async function requestNotes(path = '', method = 'GET', data) {
 
   const response = await fetch('/api/notes' + path, options);
   if (!response.ok) throw new Error(`Ошибка API: ${response.status}`);
+  
+  if (response.status === 204) return;
   return response.json();
 }
 
-async function importLocalNotes() {
-  const saved = localStorage.getItem('notesApp');
-  const imported = localStorage.getItem('notesAppImported');
-  if (saved === null && imported === null) return null;
-
-  if (saved !== null && imported !== 'true') {
-    const localNotes = JSON.parse(saved).notes;
-    for (const note of localNotes) {
-      await requestNotes('/import', 'POST', note);
-    }
-  }
-  return { saved, imported };
-}
-
-function removeLocalNotes(snapshot) {
-  if (localStorage.getItem('notesApp') !== snapshot.saved ||
-      localStorage.getItem('notesAppImported') !== snapshot.imported) {
-    return;
-  }
-
-  localStorage.removeItem('notesApp');
-  localStorage.removeItem('notesAppImported');
-}
-
-function showStatus(element, message) {
-  element.textContent = message;
-  element.hidden = !message;
-}
-
 async function loadNotes() {
-  let localSnapshot = null;
-  let importMessage = '';
-  try {
-    localSnapshot = await importLocalNotes();
-  } catch (error) {
-    console.error(error);
-    importMessage = 'Перенос заметок из браузера не завершён. Обновите страницу, чтобы повторить.';
-  }
-
   try {
     notes = await requestNotes();
-    if (localSnapshot) {
-      try {
-        removeLocalNotes(localSnapshot);
-      } catch (error) {
-        console.error(error);
-        importMessage = 'Заметки загружены. Старую копию в браузере удалить не удалось.';
-      }
-    }
-    if (notes.length > 0) {
-      activeNoteId = notes[0].id;
-    }
-    addButton.disabled = false;
-    showStatus(notesStatus, importMessage || (notes.length === 0 ? 'Заметок пока нет' : ''));
+    activeNote = notes[0] || null;
     renderNavbar();
     openNoteInEditor();
+    addButton.disabled = false;
+    showStatus(notesStatus, notes.length === 0 ? 'Заметок пока нет' : '');
   } catch (error) {
     console.error(error);
     showStatus(notesStatus, 'Не удалось загрузить заметки. Обновите страницу, чтобы повторить.');
   }
 }
 
-function updateSaveStatus() {
-  const saveFailed = unsavedNotes.size > savingNotes.size;
-  retrySave.hidden = !saveFailed;
-  if (saveFailed) {
-    showStatus(saveStatus, 'Не удалось сохранить изменения');
-  } else {
-    showStatus(saveStatus, savingNotes.size > 0 ? 'Сохранение…' : '');
-  }
-}
-
-async function saveNoteContent(note) {
-  if (savingNotes.has(note)) return;
-
-  savingNotes.add(note);
-  updateSaveStatus();
-  try {
-    let content;
-    do {
-      content = note.content;
-      await requestNotes(`/${note.id}`, 'PATCH', { content });
-    } while (note.content !== content);
-    unsavedNotes.delete(note);
-  } catch (error) {
-    console.error(error);
-  } finally {
-    savingNotes.delete(note);
-    updateSaveStatus();
-  }
-}
-
-retrySave.addEventListener('click', () => {
-  for (const note of unsavedNotes) saveNoteContent(note);
-});
-
-window.addEventListener('beforeunload', (event) => {
-  if (unsavedNotes.size === 0) return;
-  event.preventDefault();
-  event.returnValue = true;
-});
-
-function openNoteInEditor() {
-  if (editor !== null) {
-    editor.destroy();
-    editor = null;
-  }
-  editorElement.innerHTML = '';
-
-  const note = notes.find((item) => item.id === activeNoteId);
-  formatToolbar.inert = !note;
-  if (!note) return;
-
-  editor = new Editor({
-    element: editorElement,
-    extensions: [
-      StarterKit,
-      Underline,
-      Highlight,
-      TextAlign.configure({ types: ['heading', 'paragraph'] }),
-      Placeholder.configure({ placeholder: 'Начните писать заметку...' })
-    ],
-    content: note.content,
-
-    
-    onUpdate: ({ editor }) => {
-      note.content = editor.getHTML();
-      unsavedNotes.add(note);
-      saveNoteContent(note);
-      if (searchInput.value.trim()) renderNavbar();
-    },
-
-   
-    onTransaction: ({ editor }) => {
-      updateToolbar(editor);
-    }
-  });
-
-  updateToolbar(editor);
-}
-
-
-function updateToolbar(ed) {
-  const buttons = formatToolbar.querySelectorAll('button');
-
-  for (let button of buttons) {
-    const action = button.dataset.action;
-    let active = false;
-
-    if (action === 'bold') active = ed.isActive('bold');
-    if (action === 'italic') active = ed.isActive('italic');
-    if (action === 'underline') active = ed.isActive('underline');
-    if (action === 'strike') active = ed.isActive('strike');
-    if (action === 'bulletList') active = ed.isActive('bulletList');
-    if (action === 'orderedList') active = ed.isActive('orderedList');
-    if (action === 'highlight') active = ed.isActive('highlight');
-    if (action === 'alignLeft') active = ed.isActive({ textAlign: 'left' });
-    if (action === 'alignCenter') active = ed.isActive({ textAlign: 'center' });
-    if (action === 'alignRight') active = ed.isActive({ textAlign: 'right' });
-
-    button.classList.toggle('is-active', active);
-
-    if (action === 'undo') button.disabled = !ed.can().undo();
-    if (action === 'redo') button.disabled = !ed.can().redo();
-  }
-
- 
-  headingSelect.value = 'p';
-  for (let level = 1; level <= 3; level++) {
-    if (ed.isActive('heading', { level: level })) {
-      headingSelect.value = String(level);
-    }
-  }
-}
-
-
-formatToolbar.addEventListener('mousedown', (event) => {
-  if (event.target.closest('button')) {
-    event.preventDefault();
-  }
-});
-
-
-formatToolbar.addEventListener('click', (event) => {
-  const button = event.target.closest('button');
-  if (button === null || editor === null) {
-    return;
-  }
-
-  const chain = editor.chain().focus();
-  const action = button.dataset.action;
-
-  if (action === 'bold') chain.toggleBold().run();
-  if (action === 'italic') chain.toggleItalic().run();
-  if (action === 'underline') chain.toggleUnderline().run();
-  if (action === 'strike') chain.toggleStrike().run();
-  if (action === 'bulletList') chain.toggleBulletList().run();
-  if (action === 'orderedList') chain.toggleOrderedList().run();
-  if (action === 'highlight') chain.toggleHighlight().run();
-  if (action === 'alignLeft') chain.setTextAlign('left').run();
-  if (action === 'alignCenter') chain.setTextAlign('center').run();
-  if (action === 'alignRight') chain.setTextAlign('right').run();
-  if (action === 'undo') chain.undo().run();
-  if (action === 'redo') chain.redo().run();
-});
-
-
-headingSelect.addEventListener('change', () => {
-  if (editor === null) {
-    return;
-  }
-
-  if (headingSelect.value === 'p') {
-    editor.chain().focus().setParagraph().run();
-  } else {
-    editor.chain().focus().setHeading({ level: Number(headingSelect.value) }).run();
-  }
-});
-
-
-
 function getNoteHTML(note) {
   const rootElement = document.createElement('div');
   rootElement.classList.add('note');
-  if (note.id === activeNoteId) {
+  if (note === activeNote) {
     rootElement.classList.add('note--active');
   }
 
-  
   const noteDate = new Date(note.date + 'T00:00:00');
 
   const dateElement = document.createElement('div');
@@ -285,11 +76,11 @@ function getNoteHTML(note) {
 
   const num = document.createElement('div');
   num.classList.add('note__date-number');
-  num.innerHTML = noteDate.getDate();
+  num.textContent = noteDate.getDate();
 
   const day = document.createElement('div');
   day.classList.add('note__date-day');
-  day.innerHTML = days[(noteDate.getDay() + 6) % 7];
+  day.textContent = days[noteDate.getDay()];
 
   const fullDate = document.createElement('div');
   fullDate.classList.add('note__date-full');
@@ -317,13 +108,13 @@ function getNoteHTML(note) {
   rootElement.appendChild(descElement);
 
   rootElement.addEventListener('click', () => {
-    
-    if (note.id === activeNoteId) {
+
+    if (note === activeNote) {
       return;
     }
-    activeNoteId = note.id;
+    activeNote = note;
     renderNavbar();
-    openNoteInEditor();   
+    openNoteInEditor();
   });
 
   return rootElement;
@@ -342,7 +133,6 @@ function renderNavbar() {
 }
 
 function matchesSearch(note, query) {
-  
   const template = document.createElement('template');
   template.innerHTML = note.content;
   for (const block of template.content.querySelectorAll('p, h1, h2, h3, li, pre, br')) {
@@ -350,10 +140,11 @@ function matchesSearch(note, query) {
   }
 
   const fields = [note.title, note.description, template.content.textContent];
-  return fields.some((text) => text.toLowerCase().includes(query));
+  for (const text of fields) {
+    if (text.toLowerCase().includes(query)) return true;
+  }
+  return false;
 }
-
-
 
 function openModal() {
   modalTitle.value = '';
@@ -393,24 +184,232 @@ async function saveNote() {
     showStatus(notesStatus, '');
   }
   notes.unshift(newNote);
-  activeNoteId = newNote.id;
+  activeNote = newNote;
   searchInput.value = '';
   renderNavbar();
-  openNoteInEditor();      
+  openNoteInEditor();
   closeModal();
 }
 
+function openNoteInEditor() {
+  if (editor !== null) {
+    editor.destroy();
+    editor = null;
+  }
+  editorElement.innerHTML = '';
+
+  const note = activeNote;
+  updateNoteActions();
+  if (!note) return;
+
+  editor = new Editor({
+    element: editorElement,
+    extensions: [
+      StarterKit,
+      Underline,
+      Highlight,
+      TextAlign.configure({ types: ['heading', 'paragraph'] }),
+      Placeholder.configure({ placeholder: 'Начните писать заметку...' })
+    ],
+    content: note.content,
+
+    onUpdate: (event) => {
+      note.content = event.editor.getHTML();
+      note.hasUnsavedText = true;
+      note.message = '';
+      updateNoteActions();
+      if (searchInput.value.trim()) renderNavbar();
+    },
+
+    onTransaction: (event) => {
+      updateToolbar(event.editor);
+    }
+  });
+
+  updateToolbar(editor);
+}
+
+function updateToolbar(ed) {
+  const buttons = formatToolbar.querySelectorAll('button');
+
+  for (let button of buttons) {
+    const action = button.dataset.action;
+    let active = false;
+
+    if (action === 'bold') active = ed.isActive('bold');
+    if (action === 'italic') active = ed.isActive('italic');
+    if (action === 'underline') active = ed.isActive('underline');
+    if (action === 'strike') active = ed.isActive('strike');
+    if (action === 'bulletList') active = ed.isActive('bulletList');
+    if (action === 'orderedList') active = ed.isActive('orderedList');
+    if (action === 'highlight') active = ed.isActive('highlight');
+    if (action === 'alignLeft') active = ed.isActive({ textAlign: 'left' });
+    if (action === 'alignCenter') active = ed.isActive({ textAlign: 'center' });
+    if (action === 'alignRight') active = ed.isActive({ textAlign: 'right' });
+
+    button.classList.toggle('is-active', active);
+
+    if (action === 'undo') button.disabled = !ed.can().undo();
+    if (action === 'redo') button.disabled = !ed.can().redo();
+  }
+
+  headingSelect.value = 'p';
+  for (let level = 1; level <= 3; level++) {
+    if (ed.isActive('heading', { level: level })) {
+      headingSelect.value = String(level);
+    }
+  }
+}
+
+function showStatus(element, message) {
+  element.textContent = message;
+  element.hidden = !message;
+}
+
+function updateNoteActions() {
+  const note = activeNote;
+  if (!note) {
+    saveTextButton.disabled = true;
+    deleteNoteButton.disabled = true;
+    editorElement.inert = false;
+    formatToolbar.inert = true;
+    showStatus(noteActionStatus, '');
+    return;
+  }
+
+  const deleting = deletingNote === note;
+  saveTextButton.disabled = !note.hasUnsavedText || note.isSaving === true || deleting;
+  deleteNoteButton.disabled = note.isSaving === true || deletingNote !== null;
+  editorElement.inert = deleting;
+  formatToolbar.inert = deleting;
+
+  let message = note.message || '';
+  if (deleting) {
+    message = 'Удаление…';
+  } else if (note.isSaving) {
+    message = 'Сохранение…';
+  } else if (!message && note.hasUnsavedText) {
+    message = 'Есть несохранённые изменения';
+  }
+  showStatus(noteActionStatus, message);
+}
+
+async function saveNoteContent() {
+  const note = activeNote;
+  if (!note || !note.hasUnsavedText || note.isSaving || deletingNote === note) return;
+
+  const content = note.content;
+  note.isSaving = true;
+  updateNoteActions();
+  try {
+    await requestNotes(`/${note.id}`, 'PATCH', { content });
+    if (note.content === content) {
+      note.hasUnsavedText = false;
+      note.message = 'Текст сохранён';
+    }
+  } catch (error) {
+    console.error(error);
+    note.message = 'Не удалось сохранить текст. Попробуйте ещё раз.';
+  } finally {
+    note.isSaving = false;
+    updateNoteActions();
+  }
+}
+
+async function deleteActiveNote() {
+  const note = activeNote;
+  if (!note || deletingNote || note.isSaving) return;
+
+  let question = `Удалить заметку «${note.title}»?`;
+  if (note.hasUnsavedText) question += ' Несохранённые изменения тоже будут удалены.';
+  if (!window.confirm(question)) return;
+
+  deletingNote = note;
+  updateNoteActions();
+  try {
+    await requestNotes(`/${note.id}`, 'DELETE');
+  } catch (error) {
+    console.error(error);
+    note.message = 'Не удалось удалить заметку. Попробуйте ещё раз.';
+    return;
+  } finally {
+    deletingNote = null;
+    updateNoteActions();
+  }
+
+  const index = notes.indexOf(note);
+  notes.splice(index, 1);
+
+  if (activeNote === note) {
+    activeNote = notes[index] || notes[index - 1] || null;
+    openNoteInEditor();
+  }
+  renderNavbar();
+  if (notes.length === 0) showStatus(notesStatus, 'Заметок пока нет');
+}
+
+window.addEventListener('beforeunload', (event) => {
+  for (const note of notes) {
+    if (note.hasUnsavedText) {
+      event.preventDefault();
+      event.returnValue = true;
+      return;
+    }
+  }
+});
+
+formatToolbar.addEventListener('mousedown', (event) => {
+  if (event.target.closest('button')) {
+    event.preventDefault();
+  }
+});
+
+formatToolbar.addEventListener('click', (event) => {
+  const button = event.target.closest('button');
+  if (button === null || editor === null) {
+    return;
+  }
+
+  const chain = editor.chain().focus();
+  const action = button.dataset.action;
+
+  if (action === 'bold') chain.toggleBold().run();
+  if (action === 'italic') chain.toggleItalic().run();
+  if (action === 'underline') chain.toggleUnderline().run();
+  if (action === 'strike') chain.toggleStrike().run();
+  if (action === 'bulletList') chain.toggleBulletList().run();
+  if (action === 'orderedList') chain.toggleOrderedList().run();
+  if (action === 'highlight') chain.toggleHighlight().run();
+  if (action === 'alignLeft') chain.setTextAlign('left').run();
+  if (action === 'alignCenter') chain.setTextAlign('center').run();
+  if (action === 'alignRight') chain.setTextAlign('right').run();
+  if (action === 'undo') chain.undo().run();
+  if (action === 'redo') chain.redo().run();
+});
+
+headingSelect.addEventListener('change', () => {
+  if (editor === null) {
+    return;
+  }
+
+  if (headingSelect.value === 'p') {
+    editor.chain().focus().setParagraph().run();
+  } else {
+    editor.chain().focus().setHeading({ level: Number(headingSelect.value) }).run();
+  }
+});
+
 searchInput.addEventListener('input', renderNavbar);
+saveTextButton.addEventListener('click', saveNoteContent);
+deleteNoteButton.addEventListener('click', deleteActiveNote);
 addButton.addEventListener('click', openModal);
 saveButton.addEventListener('click', saveNote);
 cancelButton.addEventListener('click', closeModal);
-
 
 modal.addEventListener('click', (event) => {
   if (event.target === modal) {
     closeModal();
   }
 });
-
 
 loadNotes();

@@ -30,7 +30,10 @@
           <button class="editor__nav-button" type="button">‹</button>
           <button class="editor__nav-button" type="button">›</button>
         </div>
-        <button class="editor__delete-button" type="button">🗑</button>
+        <div class="editor__actions">
+          <button class="editor__action editor__action--delete" id="delete-note" type="button" disabled>Удалить заметку</button>
+          <button class="editor__action editor__action--save" id="save-text" type="button" disabled>Сохранить текст</button>
+        </div>
       </div>
 
       
@@ -74,8 +77,7 @@
       <div class="editor__document" id="editor"></div>
 
       <div class="editor__status">
-        <span id="save-status" role="status" hidden></span>
-        <button id="retry-save" type="button" hidden>Повторить сохранение</button>
+        <span id="note-action-status" role="status" hidden></span>
         <span>100%</span>
         <span>−</span>
         <span>Масштаб</span>

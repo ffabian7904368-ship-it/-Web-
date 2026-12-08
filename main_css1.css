@@ -190,8 +190,7 @@ button {
   gap: 19px;
 }
 
-.editor__nav-button,
-.editor__delete-button {
+.editor__nav-button {
   padding: 0;
   border: 0;
   background: transparent;
@@ -200,6 +199,34 @@ button {
 
 .editor__nav-button {
   font-size: 28px;
+}
+
+.editor__actions {
+  display: flex;
+  gap: 8px;
+}
+
+.editor__action {
+  padding: 7px 12px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  background: #fff;
+  font-size: 13px;
+}
+
+.editor__action--delete {
+  color: #a12633;
+}
+
+.editor__action--save {
+  border-color: var(--purple);
+  background: var(--purple);
+  color: #fff;
+}
+
+.editor__action:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 

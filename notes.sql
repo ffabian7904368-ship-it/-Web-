@@ -6,5 +6,4 @@ CREATE TABLE IF NOT EXISTS notes (
     content TEXT NOT NULL DEFAULT ''
 );
 
-ALTER TABLE notes ADD COLUMN IF NOT EXISTS import_key TEXT;
-CREATE UNIQUE INDEX IF NOT EXISTS notes_import_key_idx ON notes (import_key);
+
