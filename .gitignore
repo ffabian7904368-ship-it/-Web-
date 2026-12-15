@@ -1,0 +1,7 @@
+.env
+.env.example
+node_modules/
+.playwright-mcp/
+.vscode/
+logic-guide.html
+server-guide.html

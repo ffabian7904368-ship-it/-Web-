@@ -1,139 +1,131 @@
-const express = require('express');
-const pg = require('pg');
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import pg from 'pg';
 
-const app = express();
+const db = new pg.Pool({
+  host: process.env.PGHOST || '127.0.0.1',
+  user: process.env.PGUSER || 'postgres',
+  database: process.env.PGDATABASE || 'notes_app',
+  connectionTimeoutMillis: 5000
+});
+
+db.on('error', function (error) {
+  console.error('Ошибка подключения:', error.message);
+});
+
 const port = Number(process.env.PORT || 5500);
-const notesUrl = '/api/notes';
-const oneNoteUrl = notesUrl + '/:id';
 const columns = "id, to_char(date, 'YYYY-MM-DD') AS date, title, description, content";
+const files = {
+  '/': { name: 'main.html', type: 'text/html' },
+  '/main.html': { name: 'main.html', type: 'text/html' },
+  '/style_css1.css': { name: 'style_css1.css', type: 'text/css' },
+  '/logic.js': { name: 'logic.js', type: 'text/javascript' }
+};
 
-const db = new pg.Pool({ connectionTimeoutMillis: 5000 });
-db.on('error', (error) => {
-  console.error('Ошибка соединения с PostgreSQL:', error.message);
-});
-
-app.use(notesUrl, express.json({ limit: '1mb' }));
-
-app.param('id', (_req, res, next, id) => {
-  const number = Number(id);
-  if (!/^\d+$/.test(id) || number < 1 || number > 2_147_483_647) {
-    return res.status(400).json({ error: 'Некорректный идентификатор заметки' });
-  }
-  next();
-});
-
-function validateNote(req, res, next) {
-  if (!req.is('application/json')) {
-    return res.status(415).json({ error: 'Ожидается тело запроса в формате JSON' });
-  }
-  if (!req.body || Array.isArray(req.body)) {
-    return res.status(400).json({ error: 'Ожидается объект с полями заметки' });
-  }
-
-  const note = req.body;
-  if (req.method === 'POST' || note.title !== undefined) {
-    let title = '';
-    if (typeof note.title === 'string') {
-      title = note.title.trim();
-    }
-    if (!title || title.length > 40 || title.includes('\0')) {
-      return res.status(400).json({ error: 'Заголовок должен содержать от 1 до 40 символов' });
-    }
-    note.title = title;
-  }
-
-  const textFields = [note.description, note.content];
-  for (const text of textFields) {
-    if (text !== undefined && (typeof text !== 'string' || text.includes('\0'))) {
-      return res.status(400).json({ error: 'Описание и содержимое должны быть строками' });
-    }
-  }
-  if (note.title === undefined && note.description === undefined && note.content === undefined) {
-    return res.status(400).json({ error: 'Укажите хотя бы одно поле заметки' });
-  }
-  next();
+function sendJson(response, status, data) {
+  response.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store'
+  });
+  response.end(JSON.stringify(data));
 }
 
-app.get(notesUrl, async (_req, res) => {
-  const result = await db.query(`SELECT ${columns} FROM notes ORDER BY date DESC, id DESC`);
-  res.json(result.rows);
-});
-
-app.get(oneNoteUrl, async (req, res) => {
-  const result = await db.query(`SELECT ${columns} FROM notes WHERE id = $1`, [req.params.id]);
-  const note = result.rows[0];
-  if (!note) {
-    return res.status(404).json({ error: 'Заметка не найдена' });
-  }
-  res.json(note);
-});
-
-app.post(notesUrl, validateNote, async (req, res) => {
-  const title = req.body.title;
-  const description = req.body.description || '';
-  const content = req.body.content || '';
-
-  const result = await db.query(
-    `INSERT INTO notes (title, description, content) VALUES ($1, $2, $3) RETURNING ${columns}`,
-    [title, description, content]
-  );
-  const newNote = result.rows[0];
-  res.location(notesUrl + '/' + newNote.id);
-  res.status(201).json(newNote);
-});
-
-app.patch(oneNoteUrl, validateNote, async (req, res) => {
-  const note = req.body;
-  const values = [note.title, note.description, note.content, req.params.id];
-  const result = await db.query(
-    `UPDATE notes
-     SET title = COALESCE($1, title),
-         description = COALESCE($2, description),
-         content = COALESCE($3, content)
-     WHERE id = $4
-     RETURNING ${columns}`,
-    values
-  );
-  const updatedNote = result.rows[0];
-  if (!updatedNote) {
-    return res.status(404).json({ error: 'Заметка не найдена' });
-  }
-  res.json(updatedNote);
-});
-
-app.delete(oneNoteUrl, async (req, res) => {
-  const result = await db.query('DELETE FROM notes WHERE id = $1', [req.params.id]);
-  if (result.rowCount === 0) {
-    return res.status(404).json({ error: 'Заметка не найдена' });
-  }
-  res.status(204).end();
-});
-
-app.use(notesUrl, (error, _req, res, next) => {
-  if (res.headersSent) {
-    return next(error);
-  }
-  if (error.status === 400) {
-    return res.status(400).json({ error: 'Некорректный JSON' });
-  }
-  if (error.status === 413) {
-    return res.status(413).json({ error: 'Слишком большой запрос' });
-  }
-  if (error.status === 415) {
-    return res.status(415).json({ error: 'Неподдерживаемый формат запроса' });
+async function readJson(request, response) {
+  const contentType = request.headers['content-type'] || '';
+  if (contentType.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    sendJson(response, 415, { error: 'Ожидается запрос' });
+    return null;
   }
 
-  console.error('Ошибка API заметок:', error.message);
-  res.status(500).json({ error: 'Не удалось выполнить запрос к базе данных' });
-});
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size <= 1024 * 1024) chunks.push(chunk);
+  }
+  if (size > 1024 * 1024) {
+    sendJson(response, 413, { error: 'Запрос слишком большой' });
+    return null;
+  }
 
-
-
-app.get('/', (_req, res) => res.sendFile('main_html1.html', { root: __dirname }));
-for (const file of ['main_html1.html', 'main_css1.css', 'main_json1.js']) {
-  app.get('/' + file, (_req, res) => res.sendFile(file, { root: __dirname }));
+  try {
+    const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (data && typeof data === 'object' && !Array.isArray(data)) return data;
+  } catch {
+    
+  }
+  sendJson(response, 400, { error: 'Некорректные данные заметки' });
+  return null;
 }
 
-app.listen(port, '127.0.0.1', () => {
-  console.log(`Сервер запущен: http://127.0.0.1:${port}`);
+const server = createServer(async function (request, response) {
+  const path = request.url.split('?')[0];
+  const method = request.method;
+
+  try {
+    if (method === 'GET' && Object.hasOwn(files, path)) {
+      const file = files[path];
+      const content = await readFile(new URL(file.name, import.meta.url));
+      response.writeHead(200, {
+        'Content-Type': file.type + '; charset=utf-8',
+        'Cache-Control': 'no-cache'
+      });
+      response.end(content);
+      return;
+    }
+
+    if (method === 'GET' && path === '/api/notes') {
+      const result = await db.query(`SELECT ${columns} FROM notes ORDER BY date DESC, id DESC`);
+      return sendJson(response, 200, result.rows);
+    }
+
+    if (method === 'POST' && path === '/api/notes') {
+      const note = await readJson(request, response);
+      if (!note) return;
+
+      const title = typeof note.title === 'string' ? note.title.trim() : '';
+      const description = note.description === undefined ? '' : note.description;
+      if (!title || title.length > 40 || title.includes('\0') ||
+          typeof description !== 'string' || description.includes('\0')) {
+        return sendJson(response, 400, { error: 'Проверьте заголовок и описание' });
+      }
+
+      const result = await db.query(
+        `INSERT INTO notes (title, description) VALUES ($1, $2) RETURNING ${columns}`,
+        [title, description]
+      );
+      return sendJson(response, 201, result.rows[0]);
+    }
+
+    if (method === 'PATCH' && path.startsWith('/api/notes/')) {
+      const idText = path.slice('/api/notes/'.length);
+      const id = Number(idText);
+      if (!/^\d+$/.test(idText) || id < 1 || id > 2_147_483_647) {
+        return sendJson(response, 400, { error: 'Некорректный номер заметки' });
+      }
+      const note = await readJson(request, response);
+      if (!note) return;
+      if (typeof note.content !== 'string' || note.content.includes('\0')) {
+        return sendJson(response, 400, { error: 'Текст заметки должен быть строкой' });
+      }
+
+      const result = await db.query(
+        `UPDATE notes SET content = $1 WHERE id = $2 RETURNING ${columns}`,
+        [note.content, id]
+      );
+      if (result.rows.length === 0) {
+        return sendJson(response, 404, { error: 'Заметка не найдена' });
+      }
+      return sendJson(response, 200, result.rows[0]);
+    }
+
+    sendJson(response, 404, { error: 'Адрес не найден' });
+  } catch (error) {
+    console.error(error.message);
+    sendJson(response, 500, { error: 'Не удалось выполнить запрос' });
+  }
+});
+
+server.listen(port, '127.0.0.1', function () {
+  console.log('NotesApp запущен на http://127.0.0.1:' + port + '/');
 });
